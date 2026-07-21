@@ -74,7 +74,7 @@
         },
         "data_description": {
           "update_interval_hours": "How often the portal is polled (1-24 hours).",
-          "backfill_days": "How many days are fetched on first run or when a backfill is forced (7-180).",
+          "backfill_days": "How many days are fetched on first run or when a backfill is forced (7-365).",
           "tariff_enabled": "When disabled, the cost sensors stay unavailable.",
           "billing_period_start": "Start date of the current cycle. Auto-rolls forward when the cycle ends.",
           "billing_period_days": "Typical cycle length (Reus: 60).",

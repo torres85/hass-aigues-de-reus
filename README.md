@@ -50,7 +50,7 @@ Des de **Configuració → Dispositius i serveis → Aigües de Reus → Configu
 | Opció | Rang | Per defecte | Què fa |
 |---|---|---|---|
 | Interval d'actualització (hores) | 1-24 | 4 | Cada quant es consulta el portal |
-| Dies d'històric a importar | 7-180 | 60 | Quants dies es baixen el primer cop o quan es força un backfill |
+| Dies d'històric a importar | 7-365 | 60 | Quants dies es baixen el primer cop o quan es força un backfill |
 
 ## Servei `force_backfill`
 

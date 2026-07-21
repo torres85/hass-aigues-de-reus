@@ -74,7 +74,7 @@
         },
         "data_description": {
           "update_interval_hours": "Cada quantes hores es consulta el portal (1-24).",
-          "backfill_days": "Quants dies enrere es baixen el primer cop o quan es força un backfill (7-180).",
+          "backfill_days": "Quants dies enrere es baixen el primer cop o quan es força un backfill (7-365).",
           "tariff_enabled": "Si està desactivat, els sensors de cost queden indisponibles.",
           "billing_period_start": "Data d'inici del cicle actual. Es va avançant automàticament quan s'acaba.",
           "billing_period_days": "Durada típica del cicle (Reus: 60).",

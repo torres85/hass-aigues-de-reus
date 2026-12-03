@@ -62,7 +62,7 @@ class TestCoordinatorData:
 
 
 class TestStatisticImport:
-    """Validate the running_sum / cutoff logic — the bug we fought.
+    """Validate the running_sum logic (continues from the stored sum).
 
     These don't actually call HA's recorder; they patch
     async_add_external_statistics and inspect what would have been written.
@@ -105,84 +105,48 @@ class TestStatisticImport:
                 })
         return rows
 
-    @pytest.mark.asyncio
-    async def test_full_rebuild_resets_running_sum_to_zero(self, make_coordinator):
-        """Backfill must NOT inherit a previous sum — it starts from zero."""
+    def test_sum_starts_at_zero_without_history(self, make_coordinator):
         coord = make_coordinator()
-
         rows = self._make_rows(1, 3)  # 3 days * 24h, all with value=0.01
-
-        with patch(
-            "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
-        ) as mock_add:
-            await coord._async_import_statistics(rows, full_rebuild=True)
-
-        assert mock_add.called
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_statistics(rows)
         _hass, _meta, stats = mock_add.call_args[0]
-        # All 72 hours have a value, sum starts at 0 and accumulates
         assert len(stats) == 72
         assert stats[0]["sum"] == pytest.approx(0.01)
         assert stats[-1]["sum"] == pytest.approx(0.72)
-        # Order is monotonic ascending
         for prev, curr in zip(stats, stats[1:]):
             assert prev["start"] < curr["start"]
 
-    @pytest.mark.asyncio
-    async def test_full_rebuild_skips_null_values(self, make_coordinator):
+    def test_skips_null_values(self, make_coordinator):
         coord = make_coordinator()
         rows = self._make_rows(1, 1, hours_with_value=range(8, 20))  # 12 hours
-        with patch(
-            "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
-        ) as mock_add:
-            await coord._async_import_statistics(rows, full_rebuild=True)
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_statistics(rows)
+        assert len(mock_add.call_args[0][2]) == 12
 
-        stats = mock_add.call_args[0][2]
-        assert len(stats) == 12
-
-    @pytest.mark.asyncio
-    async def test_incremental_appends_after_cutoff(self, make_coordinator):
-        """Normal cycle: only hours strictly after the last stored stat are added."""
+    def test_rewrites_whole_window_from_sum_before(self, make_coordinator):
+        """Hours already stored are re-emitted (fills gaps, takes revisions),
+        continuing from the sum stored just before the window."""
         coord = make_coordinator()
-
-        # Pretend recorder already has stats up to 2026-05-22 hour 12, sum=5.0
-        cutoff = datetime(2026, 5, 22, 12, 0, tzinfo=timezone.utc)
-        coord._async_last_stat_entry = AsyncMock(return_value={
-            "start": cutoff.timestamp(),
-            "sum": 5.0,
-        })
-
-        # 3 days of new data — most should be dropped, only after cutoff kept
         rows = self._make_rows(20, 23)
-
-        with patch(
-            "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
-        ) as mock_add:
-            await coord._async_import_statistics(rows, full_rebuild=False)
-
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_statistics(rows, sum_before=5.0)
         stats = mock_add.call_args[0][2]
-        # Each kept stat starts strictly after the cutoff
-        for s in stats:
-            assert s["start"] > cutoff
-        # Sum continues from 5.0, doesn't reset
-        assert stats[0]["sum"] > 5.0
+        assert len(stats) == 96
+        assert stats[0]["sum"] == pytest.approx(5.01)
+        assert stats[-1]["sum"] == pytest.approx(5.96)
 
-    @pytest.mark.asyncio
-    async def test_no_rows_does_nothing(self, make_coordinator):
+    def test_no_rows_does_nothing(self, make_coordinator):
         coord = make_coordinator()
-        with patch(
-            "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
-        ) as mock_add:
-            await coord._async_import_statistics([], full_rebuild=True)
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_statistics([])
         assert not mock_add.called
 
-    @pytest.mark.asyncio
-    async def test_only_null_values_does_nothing(self, make_coordinator):
+    def test_only_null_values_does_nothing(self, make_coordinator):
         coord = make_coordinator()
         rows = self._make_rows(1, 1, hours_with_value=range(0))  # all null
-        with patch(
-            "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
-        ) as mock_add:
-            await coord._async_import_statistics(rows, full_rebuild=True)
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_statistics(rows)
         assert not mock_add.called
 
 
@@ -332,6 +296,35 @@ class TestCostPopulation:
         # Month cost includes 28 days fixed + 6 m³ variable: should be larger
         assert snapshot.month_cost_eur > snapshot.today_cost_eur
 
+    def test_month_cost_includes_days_before_fetched_window(self):
+        """Bug 1: on a normal refresh only the last days are fetched; the
+        rest of the month's consumption comes from the recorder."""
+        from custom_components.aigues_de_reus.tariff import TariffConfig, calculate_cost
+
+        coord = self._coord_with_tariffs()
+        today = date(2026, 5, 28)
+        rows = [
+            {"Fecha": "2026-05-28T00:00:00", "Hora": h, "ConsumoM3": 1.0 / 24}
+            for h in range(24)
+        ]
+        only_window = CoordinatorData()
+        coord._populate_costs(only_window, rows, today)
+        with_history = CoordinatorData()
+        coord._populate_costs(
+            with_history, rows, today, prior_daily={date(2026, 5, 15): 5.0}
+        )
+        cfg = TariffConfig.from_options(coord.entry.options)
+        five_m3 = calculate_cost(m3=5.0, days=0, config=cfg, include_fixed=False).total
+        assert with_history.month_cost_eur - only_window.month_cost_eur == pytest.approx(
+            five_m3, abs=1e-3
+        )
+        # Days of the previous month never count in this month's total
+        prev_month = CoordinatorData()
+        coord._populate_costs(
+            prev_month, rows, today, prior_daily={date(2026, 4, 30): 5.0}
+        )
+        assert prev_month.month_cost_eur == only_window.month_cost_eur
+
     def test_disabled_tariffs_leave_costs_none(self):
         # When CONF_TARIFF_ENABLED is False, _populate_costs should not be called
         # — but if it is, it still produces values. The disable check lives in
@@ -400,14 +393,13 @@ class TestCostStatisticsImport:
                 })
         return rows
 
-    @pytest.mark.asyncio
-    async def test_full_rebuild_emits_monotonic_cost_sum(self):
+    def test_full_rebuild_emits_monotonic_cost_sum(self):
         coord = self._coord_with_tariffs()
         rows = self._make_rows(15, 17, m3_per_hour=0.05)  # 3 days * 24h
         with patch(
             "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
         ) as mock_add:
-            await coord._async_import_cost_statistics(rows, full_rebuild=True)
+            coord._import_cost_statistics(rows)
         assert mock_add.called
         _hass, meta, stats = mock_add.call_args[0]
         assert meta["statistic_id"] == "aigues_de_reus:water_cost_9999999"
@@ -419,28 +411,39 @@ class TestCostStatisticsImport:
         # Each hour's state > 0 (we have consumption + fixed prorate)
         assert all(s["state"] > 0 for s in stats)
 
-    @pytest.mark.asyncio
-    async def test_incremental_continues_running_sum(self):
+    def test_continues_from_sum_before(self):
         coord = self._coord_with_tariffs()
-        cutoff = datetime(2026, 5, 16, 12, 0, tzinfo=timezone.utc)
-        coord._async_last_stat_entry = AsyncMock(return_value={
-            "start": cutoff.timestamp(),
-            "sum": 7.5,
-        })
         rows = self._make_rows(16, 17, m3_per_hour=0.05)
-        with patch(
-            "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
-        ) as mock_add:
-            await coord._async_import_cost_statistics(rows, full_rebuild=False)
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_cost_statistics(rows, sum_before=7.5)
         stats = mock_add.call_args[0][2]
-        # All emitted stats start strictly after cutoff
-        for s in stats:
-            assert s["start"] > cutoff
-        # Running sum continues from 7.5, doesn't reset
-        assert stats[0]["sum"] > 7.5
+        assert len(stats) == 48
+        assert stats[0]["sum"] == pytest.approx(7.5 + stats[0]["state"])
 
-    @pytest.mark.asyncio
-    async def test_period_boundary_resets_cum_m3(self):
+    def test_tier_position_includes_recorded_days_before_window(self):
+        """Bug 2: tiers must know the m3 the period consumed before the
+        fetched window, not restart from 0 on every refresh."""
+        from custom_components.aigues_de_reus.const import (
+            CONF_WATER_TIER1_EUR_PER_M3,
+            CONF_WATER_TIER1_LIMIT_M3,
+            CONF_WATER_TIER2_EUR_PER_M3,
+        )
+        coord = self._coord_with_tariffs(extra_options={
+            CONF_WATER_TIER1_LIMIT_M3: 5.0,
+            CONF_WATER_TIER1_EUR_PER_M3: 0.50,
+            CONF_WATER_TIER2_EUR_PER_M3: 5.00,
+        })
+        rows = self._make_rows(20, 20, m3_per_hour=0.05)
+        with patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            coord._import_cost_statistics(rows)
+            cheap = sum(s["state"] for s in mock_add.call_args[0][2])
+            # 6 m3 already recorded earlier in the same period -> past tier 1
+            coord._import_cost_statistics(rows, prior_daily={date(2026, 5, 10): 6.0})
+            expensive = sum(s["state"] for s in mock_add.call_args[0][2])
+        # 1.2 m3 moved from 0.50 to 5.00 EUR/m3, plus 10% IVA
+        assert expensive - cheap == pytest.approx(1.2 * 4.5 * 1.10, rel=1e-6)
+
+    def test_period_boundary_resets_cum_m3(self):
         # Period of 30 days starting 2026-04-01. Rows span the boundary
         # 2026-05-01: with a tier limit of 5 m3 we'd cross into tier 2 if
         # cum_m3 didn't reset.
@@ -469,7 +472,7 @@ class TestCostStatisticsImport:
         with patch(
             "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
         ) as mock_add:
-            await coord._async_import_cost_statistics(rows, full_rebuild=True)
+            coord._import_cost_statistics(rows)
         stats = mock_add.call_args[0][2]
         # Total of day 1 hours == total of day 2 hours within float tolerance:
         # if the period reset works, both days price 4 m³ at the cheap tier.
@@ -477,11 +480,119 @@ class TestCostStatisticsImport:
         day2_states = [s["state"] for s in stats[24:48]]
         assert sum(day1_states) == pytest.approx(sum(day2_states), rel=1e-6)
 
-    @pytest.mark.asyncio
-    async def test_skips_when_no_rows(self):
+    def test_skips_when_no_rows(self):
         coord = self._coord_with_tariffs()
         with patch(
             "custom_components.aigues_de_reus.coordinator.async_add_external_statistics"
         ) as mock_add:
-            await coord._async_import_cost_statistics([], full_rebuild=True)
+            coord._import_cost_statistics([])
         assert not mock_add.called
+
+
+def test_sum_metadata_has_keys_required_by_recorder():
+    """HA >= 2025.11 rejects metadata without mean_type/unit_class."""
+    from enum import IntEnum
+
+    from custom_components.aigues_de_reus import coordinator as mod
+
+    class FakeMeanType(IntEnum):
+        NONE = 0
+
+    with patch.object(mod, "StatisticMeanType", FakeMeanType):
+        meta = mod._sum_metadata(
+            name="x", statistic_id="aigues_de_reus:x", unit_class="volume",
+            unit_of_measurement="m³",
+        )
+    assert meta["mean_type"] == FakeMeanType.NONE
+    assert meta["unit_class"] == "volume"
+    assert "has_mean" not in meta
+
+    with patch.object(mod, "StatisticMeanType", None):  # HA < 2025.4
+        meta = mod._sum_metadata(
+            name="x", statistic_id="aigues_de_reus:x", unit_class=None,
+            unit_of_measurement="EUR",
+        )
+    assert meta["has_mean"] is False
+    assert "mean_type" not in meta
+
+
+class TestFetchWindow:
+    """Bug 3: a failed day must not leave holes or lower the stored sums."""
+
+    @staticmethod
+    def _coord():
+        entry = MagicMock()
+        entry.options = {}
+        client = MagicMock()
+        client.contrato = "9999999"
+        with patch.object(
+            AiguesDeReusCoordinator, "__init__", lambda self, *a, **k: None
+        ):
+            coord = AiguesDeReusCoordinator.__new__(AiguesDeReusCoordinator)
+        coord.entry = entry
+        coord.client = client
+        coord.hass = MagicMock()
+        coord._statistic_id = "aigues_de_reus:water_consumption_9999999"
+        coord._cost_statistic_id = "aigues_de_reus:water_cost_9999999"
+        coord._force_backfill = False
+        coord._async_last_stat_start = AsyncMock(
+            return_value=datetime(2026, 5, 27, tzinfo=timezone.utc)
+        )
+        coord._async_sum_before = AsyncMock(return_value=10.0)
+        client.async_get_consumo_mensual = AsyncMock(return_value=[])
+        client.async_get_lecturas_diarias = AsyncMock(return_value=[])
+        return coord
+
+    async def _run(self, coord, fail_on=None):
+        from custom_components.aigues_de_reus.api import AiguesDeReusError
+
+        async def consumo(d):
+            if d == fail_on:
+                raise AiguesDeReusError("boom")
+            return [
+                {"Fecha": f"{d.isoformat()}T00:00:00", "Hora": h, "ConsumoM3": 0.01}
+                for h in range(24)
+            ]
+
+        coord.client.async_get_consumo_por_hora = AsyncMock(side_effect=consumo)
+        now = datetime(2026, 5, 28, 15, 0, tzinfo=timezone.utc)
+        with patch(
+            "custom_components.aigues_de_reus.coordinator.dt_util.now",
+            return_value=now,
+        ), patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
+            await coord._fetch()
+        return mock_add
+
+    @pytest.mark.asyncio
+    async def test_rewrites_window_from_stored_sum(self):
+        coord = self._coord()
+        mock_add = await self._run(coord)
+        stats = mock_add.call_args[0][2]
+        assert len(stats) == 4 * 24  # HISTORICAL_DAYS=3 + today
+        assert stats[0]["sum"] == pytest.approx(10.01)
+
+    @pytest.mark.asyncio
+    async def test_failed_day_stops_the_window(self):
+        from homeassistant.util import dt as dt_util
+
+        coord = self._coord()
+        mock_add = await self._run(coord, fail_on=date(2026, 5, 26))
+        stats = mock_add.call_args[0][2]
+        # Only 05-25 is written; 05-27/28 wait for the next cycle instead of
+        # being stored with sums that skip 05-26.
+        assert {dt_util.as_local(s["start"]).date() for s in stats} == {date(2026, 5, 25)}
+        assert len(stats) == 24
+        assert coord.client.async_get_consumo_por_hora.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_tariffs_read_recorded_month_before_window(self):
+        """Bugs 1+2 wiring: the m3 before the window is read from the
+        recorder (back to month start) and reaches the month cost."""
+        coord = self._coord()
+        coord.entry.options = {CONF_TARIFF_ENABLED: True}
+        coord._async_daily_m3 = AsyncMock(return_value={date(2026, 5, 10): 5.0})
+        coord._populate_costs = MagicMock()
+        await self._run(coord)
+        # Window starts 05-25; no billing anchor -> period = calendar month
+        assert coord._async_daily_m3.await_args[0][0] == date(2026, 5, 1)
+        assert coord._populate_costs.call_args[0][3] == {date(2026, 5, 10): 5.0}

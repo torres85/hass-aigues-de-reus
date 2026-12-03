@@ -14,6 +14,24 @@ _PHACC_ACTIVE = "pytest_homeassistant_custom_component.plugins" in sys.modules
 if sys.platform == "win32" and not _PHACC_ACTIVE:
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+# ponytail: aioresponses 0.7.9 doesn't pass `stream_writer`, which aiohttp >= 3.14
+# (HA 2026.12) requires. Drop this shim once aioresponses ships a fix.
+import inspect
+from types import SimpleNamespace
+
+import aiohttp
+import aioresponses.core as _aioresponses_core
+
+if "stream_writer" in inspect.signature(aiohttp.ClientResponse.__init__).parameters:
+
+    class _CompatClientResponse(aiohttp.ClientResponse):
+        def __init__(self, *args, stream_writer=None, **kwargs):
+            if stream_writer is None:
+                stream_writer = SimpleNamespace(output_size=0)
+            super().__init__(*args, stream_writer=stream_writer, **kwargs)
+
+    _aioresponses_core.ClientResponse = _CompatClientResponse
+
 # Ensure custom_components is importable as a top-level package
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

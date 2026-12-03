@@ -1,7 +1,9 @@
 pytest>=8.0
 pytest-asyncio>=0.23
 pytest-cov>=5.0
-pytest-homeassistant-custom-component>=0.13.180
+# Pinned to the HA version running in production (needs Python >= 3.14.2).
+# The phacc plugin is disabled in pytest.ini, so plain homeassistant is enough.
+homeassistant==2026.12.0
 aioresponses>=0.7.6
 
 # Runtime deps of the integration that the unit tests need at import time.

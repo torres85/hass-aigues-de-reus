@@ -20,7 +20,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_CONTADOR, CONF_CONTRATO, CONF_DIRECCION, DOMAIN, MANUFACTURER
-from .coordinator import AiguesDeReusCoordinator, CoordinatorData
+from .coordinator import (
+    AiguesDeReusConfigEntry,
+    AiguesDeReusCoordinator,
+    CoordinatorData,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -111,11 +115,11 @@ SENSORS: tuple[AdrSensorDescription, ...] = (
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: AiguesDeReusConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up sensors from a config entry."""
-    coordinator: AiguesDeReusCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     async_add_entities(
         AdrSensor(coordinator, entry, desc) for desc in SENSORS
     )

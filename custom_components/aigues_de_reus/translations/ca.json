@@ -14,6 +14,13 @@
         "data": {
           "contrato": "Contracte"
         }
+      },
+      "reauth_confirm": {
+        "title": "Torna a iniciar sessió",
+        "description": "La contrasenya del NIF {nif} ja no és vàlida. Introdueix la nova contrasenya de l'Oficina Virtual.",
+        "data": {
+          "password": "Contrasenya"
+        }
       }
     },
     "error": {
@@ -22,6 +29,7 @@
       "no_contracts": "No s'han trobat contractes a l'Oficina Virtual"
     },
     "abort": {
+      "reauth_successful": "Contrasenya actualitzada",
       "already_configured": "Aquest contracte ja està configurat",
       "no_usable_contracts": "No hi ha contractes amb dades completes"
     }

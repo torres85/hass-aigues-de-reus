@@ -9,4 +9,4 @@ Integració per Home Assistant que llegeix el consum d'aigua de l'Oficina Virtua
 - 🆕 **Estimació de costos (€)** opcional, totalment configurable des del flow d'opcions: 3 trams per concepte (aigua/claveguera/cànon), IVA, període de facturació amb auto-roll. Defaults amb les tarifes 2026 de Reus.
 - 🆕 **Cost integrat al panell d'energia** com a estadística externa (`aigues_de_reus:water_cost_<contracte>`) — el dashboard recalcula correctament per qualsevol finestra (avui, setmana, mes, etc.).
 
-Cal NIF + contrasenya de la teva Oficina Virtual.
+Cal NIF + contrasenya de la teva Oficina Virtual i Home Assistant 2025.4 o superior.

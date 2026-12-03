@@ -23,6 +23,8 @@ A més, la integració **importa estadístiques horàries** (mètric extern `aig
 
 ## Instal·lació
 
+**Requisits:** Home Assistant **2025.4 o superior**.
+
 ### Via HACS (recomanat)
 1. HACS → **Integracions** → ⋮ → **Custom repositories**.
 2. Afegeix l'URL d'aquest repo, categoria *Integration*.
@@ -33,6 +35,9 @@ A més, la integració **importa estadístiques horàries** (mètric extern `aig
 ### Manual
 Copia `custom_components/aigues_de_reus/` a `<config>/custom_components/` i reinicia.
 
+### Si canvies la contrasenya
+Si canvies la contrasenya de l'Oficina Virtual, Home Assistant mostrarà un avís a **Configuració → Dispositius i serveis** demanant la nova. Introdueix-la i la integració es reiniciarà sola, sense perdre l'històric.
+
 ## Panell d'energia
 
 1. **Configuració → Panells → Energia → Aigua → Afegir consum**.
@@ -42,6 +47,8 @@ Copia `custom_components/aigues_de_reus/` a `<config>/custom_components/` i rein
 ## Granularitat
 
 El portal proporciona dades horàries amb un **retard de fins a ~24h**. La integració actualitza cada 4 hores i fa fetch dels últims 4 dies a cada cicle, així es van omplint els valors a mesura que el portal els publica.
+
+A cada cicle aquests 4 dies es tornen a escriure sencers. Si un cicle anterior no va poder llegir alguna hora, o el portal ha corregit un valor, es corregeix sol. Si el portal falla en un dia concret, la integració s'atura en aquell dia i el torna a provar al cicle següent, en lloc de deixar un forat a l'històric.
 
 ## Opcions configurables
 
@@ -71,6 +78,8 @@ Si vols veure el **cost** del consum d'aigua a més dels m³, activa l'estimaci�
 2. Indica la **data d'inici del període de facturació** actual (la trobes a la teva última factura, p.ex. `2026-02-11`) i la **durada típica del cicle** (Reus: 60 dies). El cicle s'auto-avança quan acaba.
 3. Introdueix les **tarifes** de la teva factura. Els valors per defecte són els vigents a Reus el 2026 (eBOPT 30.12.2025 + DOGC 9632 / Llei 3/2026).
 
+En activar les tarifes, la integració calcula el cost de tot el període d'històric configurat (*Dies d'històric a importar*), no només dels dies a partir d'ara. No cal fer `force_backfill`.
+
 | Concepte | Defaults 2026 |
 |---|---|
 | Aigua — fixa €/dia · tram 1 €/m³ | 0,2640 · 0,4384 |
@@ -92,17 +101,22 @@ Hi ha 3 trams disponibles per cada concepte. Si la teva factura només en té un
 
 ## Tests
 
+Els tests s'executen contra Home Assistant 2026.12, que necessita **Python 3.14**:
+
 ```bash
-pip install -r requirements_test.txt
-pytest
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements_test.txt   # Windows: .venv\Scripts\pip
+.venv/bin/pytest                                  # Windows: .venv\Scripts\pytest
 ```
 
-35 tests unitaris cobrint:
-- **API client** (`test_api.py`, 89% cobertura): login DNN, parseig de contractes, re-auth per sessió expirada (302/HTML), construcció d'URLs.
-- **Coordinator** (`test_coordinator.py`, ~50%): backfill complet vs. incremental, `running_sum`, cutoff per appendre només estadístiques noves, parseig dels timestamps del portal.
-- **Config + Options flow** (`test_config_flow.py`, 98%): un i múltiples contractes, gestió d'errors, valors per defecte i persistència de les opcions.
+Tests unitaris que cobreixen:
+- **API client** (`test_api.py`): login DNN, parseig de contractes, re-login quan caduca la sessió (302/HTML), construcció d'URLs.
+- **Coordinator** (`test_coordinator.py`): reescriptura de la finestra continuant la suma guardada, aturada quan falla un dia, backfill (també quan s'activen les tarifes), cost mensual i trams amb els dies ja guardats, reautenticació.
+- **Tarifes** (`test_tariff.py`): model de costos, inclòs un test que reprodueix una factura real.
+- **Config + Options flow** (`test_config_flow.py`): un i diversos contractes, gestió d'errors, reautenticació, opcions i tarifes.
+- **Setup** (`test_init.py`): servei `force_backfill` i càrrega/descàrrega de l'entrada.
 
-CI a GitHub Actions corre `pytest` + `hassfest` + validació HACS a Linux a cada push i PR.
+CI a GitHub Actions corre `pytest` + `hassfest` + validació HACS a cada push i PR.
 
 ## Llicència
 

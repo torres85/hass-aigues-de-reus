@@ -170,6 +170,45 @@ class TestContractStep:
         assert result["reason"] == "no_usable_contracts"
 
 
+class TestReauthStep:
+    """HA starts this flow when the coordinator raises ConfigEntryAuthFailed."""
+
+    @staticmethod
+    def _flow():
+        flow = _make_flow()
+        entry = type("E", (), {"data": {CONF_NIF: "12345678A", CONF_PASSWORD: "old"}})()
+        flow._get_reauth_entry = lambda: entry
+        flow.async_update_reload_and_abort = lambda e, **kw: {
+            "type": "abort", "reason": "reauth_successful", "entry": e, **kw
+        }
+        return flow, entry
+
+    @pytest.mark.asyncio
+    async def test_shows_password_form_with_nif(self):
+        flow, _entry = self._flow()
+        result = await flow.async_step_reauth({})
+        assert result["type"] == "form"
+        assert result["step_id"] == "reauth_confirm"
+        assert result["description_placeholders"] == {"nif": "12345678A"}
+
+    @pytest.mark.asyncio
+    async def test_valid_password_updates_entry(self):
+        flow, entry = self._flow()
+        with _patch_client(contracts=[]):
+            result = await flow.async_step_reauth_confirm({CONF_PASSWORD: "new"})
+        assert result["reason"] == "reauth_successful"
+        assert result["entry"] is entry
+        assert result["data_updates"] == {CONF_PASSWORD: "new"}
+
+    @pytest.mark.asyncio
+    async def test_wrong_password_shows_error(self):
+        flow, _entry = self._flow()
+        with _patch_client(contracts=AuthError("bad")):
+            result = await flow.async_step_reauth_confirm({CONF_PASSWORD: "wrong"})
+        assert result["type"] == "form"
+        assert result["errors"] == {"base": "invalid_auth"}
+
+
 @contextmanager
 def _stub_config_entry(options: dict):
     """In modern HA the OptionsFlow.config_entry property checks self.hass

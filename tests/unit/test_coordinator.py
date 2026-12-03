@@ -52,7 +52,6 @@ class TestCoordinatorData:
         d = CoordinatorData()
         assert d.last_hourly_value is None
         assert d.last_sync is None
-        assert d.raw_hourly == []
 
     def test_last_sync_can_be_set(self):
         from datetime import timezone
@@ -490,30 +489,20 @@ class TestCostStatisticsImport:
 
 
 def test_sum_metadata_has_keys_required_by_recorder():
-    """HA >= 2025.11 rejects metadata without mean_type/unit_class."""
-    from enum import IntEnum
+    """HA >= 2025.11 rejects metadata without mean_type/unit_class; run the
+    recorder's own check (the one that raised in production)."""
+    from homeassistant.components.recorder import statistics
+    from homeassistant.components.recorder.models import StatisticMeanType
 
     from custom_components.aigues_de_reus import coordinator as mod
 
-    class FakeMeanType(IntEnum):
-        NONE = 0
-
-    with patch.object(mod, "StatisticMeanType", FakeMeanType):
-        meta = mod._sum_metadata(
-            name="x", statistic_id="aigues_de_reus:x", unit_class="volume",
-            unit_of_measurement="m³",
-        )
-    assert meta["mean_type"] == FakeMeanType.NONE
-    assert meta["unit_class"] == "volume"
+    meta = mod._sum_metadata(
+        name="x", statistic_id="aigues_de_reus:x", unit_class="volume",
+        unit_of_measurement="m³",
+    )
+    statistics._validate_metadata_keys(meta, False)
+    assert meta["mean_type"] is StatisticMeanType.NONE
     assert "has_mean" not in meta
-
-    with patch.object(mod, "StatisticMeanType", None):  # HA < 2025.4
-        meta = mod._sum_metadata(
-            name="x", statistic_id="aigues_de_reus:x", unit_class=None,
-            unit_of_measurement="EUR",
-        )
-    assert meta["has_mean"] is False
-    assert "mean_type" not in meta
 
 
 class TestFetchWindow:
@@ -543,12 +532,12 @@ class TestFetchWindow:
         client.async_get_lecturas_diarias = AsyncMock(return_value=[])
         return coord
 
-    async def _run(self, coord, fail_on=None):
+    async def _run(self, coord, fail_on=None, error=None):
         from custom_components.aigues_de_reus.api import AiguesDeReusError
 
         async def consumo(d):
             if d == fail_on:
-                raise AiguesDeReusError("boom")
+                raise (error or AiguesDeReusError)("boom")
             return [
                 {"Fecha": f"{d.isoformat()}T00:00:00", "Hora": h, "ConsumoM3": 0.01}
                 for h in range(24)
@@ -560,7 +549,7 @@ class TestFetchWindow:
             "custom_components.aigues_de_reus.coordinator.dt_util.now",
             return_value=now,
         ), patch("custom_components.aigues_de_reus.coordinator.async_add_external_statistics") as mock_add:
-            await coord._fetch()
+            await coord._async_update_data()
         return mock_add
 
     @pytest.mark.asyncio
@@ -596,3 +585,36 @@ class TestFetchWindow:
         # Window starts 05-25; no billing anchor -> period = calendar month
         assert coord._async_daily_m3.await_args[0][0] == date(2026, 5, 1)
         assert coord._populate_costs.call_args[0][3] == {date(2026, 5, 10): 5.0}
+
+    @pytest.mark.asyncio
+    async def test_login_failure_starts_reauth(self):
+        """AuthError must reach HA (not be swallowed per day) so it asks for
+        the new password."""
+        from homeassistant.exceptions import ConfigEntryAuthFailed
+
+        from custom_components.aigues_de_reus.api import AuthError
+
+        coord = self._coord()
+        with pytest.raises(ConfigEntryAuthFailed):
+            await self._run(coord, fail_on=date(2026, 5, 26), error=AuthError)
+
+    @pytest.mark.asyncio
+    async def test_enabling_tariffs_backfills_cost_statistic(self):
+        """Consumption stats exist but the cost stat doesn't yet: backfill."""
+        coord = self._coord()
+        coord.entry.options = {CONF_TARIFF_ENABLED: True, CONF_BACKFILL_DAYS: 10}
+        stored = {coord._statistic_id: datetime(2026, 5, 27, tzinfo=timezone.utc)}
+        coord._async_last_stat_start = AsyncMock(side_effect=lambda sid: stored.get(sid))
+        coord._async_daily_m3 = AsyncMock(return_value={})
+        await self._run(coord)
+        assert coord.client.async_get_consumo_por_hora.await_count == 11
+
+    @pytest.mark.asyncio
+    async def test_meter_reading_only_checks_today_and_yesterday(self):
+        coord = self._coord()
+        coord.entry.options = {CONF_BACKFILL_DAYS: 60}
+        coord._force_backfill = True
+        with patch("custom_components.aigues_de_reus.coordinator.asyncio.sleep"):
+            await self._run(coord)
+        days = [c.args[0] for c in coord.client.async_get_lecturas_diarias.await_args_list]
+        assert days == [date(2026, 5, 28), date(2026, 5, 27)]

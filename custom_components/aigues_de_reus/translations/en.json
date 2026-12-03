@@ -14,6 +14,13 @@
         "data": {
           "contrato": "Contract"
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "The password for NIF {nif} is no longer valid. Enter the new customer portal password.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -22,6 +29,7 @@
       "no_contracts": "No contracts found in the customer portal"
     },
     "abort": {
+      "reauth_successful": "Password updated",
       "already_configured": "This contract is already configured",
       "no_usable_contracts": "No contracts with complete data"
     }

@@ -14,6 +14,13 @@
         "data": {
           "contrato": "Contrato"
         }
+      },
+      "reauth_confirm": {
+        "title": "Vuelve a iniciar sesión",
+        "description": "La contraseña del NIF {nif} ya no es válida. Introduce la nueva contraseña de la Oficina Virtual.",
+        "data": {
+          "password": "Contraseña"
+        }
       }
     },
     "error": {
@@ -22,6 +29,7 @@
       "no_contracts": "No se han encontrado contratos en la Oficina Virtual"
     },
     "abort": {
+      "reauth_successful": "Contraseña actualizada",
       "already_configured": "Este contrato ya está configurado",
       "no_usable_contracts": "No hay contratos con datos completos"
     }

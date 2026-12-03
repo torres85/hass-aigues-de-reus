@@ -4,16 +4,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
-
-try:  # HA >= 2025.4; mean_type + unit_class are mandatory since 2025.11
-    from homeassistant.components.recorder.models import StatisticMeanType
-except ImportError:  # older HA only knows has_mean
-    StatisticMeanType = None
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
@@ -24,6 +23,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfVolume
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -59,26 +59,25 @@ class CoordinatorData:
     last_sync: datetime | None = None
     today_cost_eur: float | None = None
     month_cost_eur: float | None = None
-    raw_hourly: list[dict[str, Any]] = field(default_factory=list)
+
+
+type AiguesDeReusConfigEntry = ConfigEntry[AiguesDeReusCoordinator]
 
 
 def _sum_metadata(
     *, name: str, statistic_id: str, unit_class: str | None, unit_of_measurement: str
 ) -> StatisticMetaData:
-    """Metadata for a sum-only external statistic, valid on old and new HA."""
-    meta: dict[str, Any] = {
-        "has_sum": True,
-        "name": name,
-        "source": DOMAIN,
-        "statistic_id": statistic_id,
-        "unit_class": unit_class,
-        "unit_of_measurement": unit_of_measurement,
-    }
-    if StatisticMeanType is None:
-        meta["has_mean"] = False
-    else:
-        meta["mean_type"] = StatisticMeanType.NONE
-    return meta  # type: ignore[return-value]
+    """Metadata for a sum-only external statistic (HA >= 2025.11 requires
+    mean_type and unit_class)."""
+    return StatisticMetaData(
+        has_sum=True,
+        mean_type=StatisticMeanType.NONE,
+        name=name,
+        source=DOMAIN,
+        statistic_id=statistic_id,
+        unit_class=unit_class,
+        unit_of_measurement=unit_of_measurement,
+    )
 
 
 class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -122,7 +121,8 @@ class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
         try:
             return await self._fetch()
         except AuthError as err:
-            raise UpdateFailed(f"Auth: {err}") from err
+            # Makes HA start the reauth flow (new password) instead of retrying
+            raise ConfigEntryAuthFailed(str(err)) from err
         except AiguesDeReusError as err:
             raise UpdateFailed(str(err)) from err
 
@@ -130,11 +130,17 @@ class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
         today = dt_util.now().date()
         tariffs_on = self.entry.options.get(CONF_TARIFF_ENABLED, DEFAULT_TARIFF_ENABLED)
 
-        # On first run (no statistics yet), or when explicitly forced via
-        # service, backfill the configured backfill window. Otherwise just
-        # refresh the last HISTORICAL_DAYS days.
+        # On first run (no statistics yet), when tariffs were just enabled (no
+        # cost statistic yet), or when explicitly forced via service, backfill
+        # the configured window. Otherwise refresh the last HISTORICAL_DAYS.
         is_backfill = (
-            self._force_backfill or await self._async_last_stat_start() is None
+            self._force_backfill
+            or await self._async_last_stat_start(self._statistic_id) is None
+            or (
+                tariffs_on
+                and await self._async_last_stat_start(self._cost_statistic_id)
+                is None
+            )
         )
         self._force_backfill = False
         if is_backfill:
@@ -156,6 +162,8 @@ class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for d in days:
             try:
                 rows = await self.client.async_get_consumo_por_hora(d)
+            except AuthError:
+                raise
             except AiguesDeReusError as err:
                 _LOGGER.warning("No s'ha pogut llegir consum de %s: %s", d, err)
                 # Days before the contract existed can fail on a backfill;
@@ -194,10 +202,10 @@ class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except AiguesDeReusError as err:
             _LOGGER.warning("Consum mensual fallit: %s", err)
 
-        # Latest reading
+        # Latest reading: today's, or yesterday's if today has none yet
         last_reading: float | None = None
         last_reading_at: datetime | None = None
-        for d in days[::-1]:
+        for d in (today, today - timedelta(days=1)):
             try:
                 lect = await self.client.async_get_lecturas_diarias(d)
             except AiguesDeReusError:
@@ -224,7 +232,7 @@ class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._import_cost_statistics(hourly_rows, cost_sum_before, prior_daily)
 
         # Compose snapshot
-        snapshot = CoordinatorData(raw_hourly=hourly_rows)
+        snapshot = CoordinatorData()
         snapshot.last_meter_reading = last_reading
         snapshot.last_meter_reading_at = last_reading_at
 
@@ -395,8 +403,7 @@ class AiguesDeReusCoordinator(DataUpdateCoordinator[CoordinatorData]):
             func, self.hass, *args
         )
 
-    async def _async_last_stat_start(self) -> datetime | None:
-        sid = self._statistic_id
+    async def _async_last_stat_start(self, sid: str) -> datetime | None:
         last = await self._async_recorder_job(
             get_last_statistics, 1, sid, True, {"sum"}
         )
